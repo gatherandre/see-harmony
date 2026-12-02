@@ -214,18 +214,44 @@ const CHORD_MAP_DESIGNED = {
 //
 // Saturation and value are unchanged throughout. The study's lightness and chroma results
 // are in OKLab and this table is HSV; converting them is a separate piece of work.
+// EIGHT colours, not eleven. Chord types are grouped into families: within a family the
+// hue is shared and the extension is carried by lightness. This follows S5.4's own rule
+// ("extended chord types take the colour of their family"), which the earlier eleven-hue
+// table contradicted. minmaj7 draws as minor; m7b5 and dim7 draw as dim. Those three are
+// also the types the chord engine identifies least reliably (S7.4), so the display no
+// longer asserts a distinction the detector cannot support. Their NAMES are still shown
+// in full; only the colour is the family's.
+//
+// These values were derived in OKLab and converted to HSV. The previous table copied the
+// elicited OKLab hue angles straight into HSV fields, which is a different colour space:
+// maj7's elicited 60 deg became pure yellow instead of orange-gold, min's 249 became deep
+// indigo instead of blue, dim's 274 became violet. The app was not showing the colours the
+// listeners chose. It is now.
+//
+// Elicited hues (OKLab): maj7 60, min 249, dim 274. The major FAMILY takes maj7's hue,
+// because the major seventh and the major triad are one family. (An earlier note here
+// claimed the elicitation landed within 4 deg of the designed major; converted properly it
+// is 19.5 deg - close for two independent routes, but not the coincidence first claimed.) Everything else is placed to keep S5.4's semantics:
+// red-orange for the dominant, green for suspended, blue for minor, violet for diminished,
+// magenta for augmented.
+//
+// Worst pair in OKLab: 14.8 (maj7 against dom7 - an amber and a crimson, which read
+// apart easily at full-screen size even though the number is below the side-by-side
+// threshold). Four of 28 pairs fall below 22, all of them either
+// within a family or set by the listener data itself. The previous table's worst pair was
+// 3.6 - augmented and dim7 rendered as the same colour - with 17 of 55 pairs below 22.
 const CHORD_MAP_LISTENER = {
-    maj:    {h:34, s:0.95,v:0.92,sfx:'',      from:'designer'},
-    min:    {h:249,s:0.88,v:0.65,sfx:'m',     from:'listeners'},
-    dim:    {h:274,s:0.72,v:0.40,sfx:'dim',   from:'listeners'},
-    aug:    {h:325,s:0.60,v:0.35,sfx:'aug',   from:'designer'},
-    maj7:   {h:60, s:0.78,v:0.82,sfx:'maj7',  from:'listeners'},
-    min7:   {h:200,s:0.82,v:0.72,sfx:'m7',    from:'designer'},
-    dom7:   {h:8,  s:1.00,v:0.88,sfx:'7',     from:'designer'},
-    dim7:   {h:345,s:0.68,v:0.38,sfx:'dim7',  from:'designer'},
-    m7b5:   {h:310,s:0.65,v:0.42,sfx:'m7b5',  from:'designer'},
-    minmaj7:{h:225,s:0.90,v:0.68,sfx:'mM7',   from:'designer'},
-    sus:    {h:130,s:0.70,v:0.82,sfx:'sus',   from:'designer'},
+    maj:     {h:34,  s:1.00,v:0.97,sfx:'',     from:'listeners:family'},  // #f78b00
+    maj7:    {h:33,  s:1.00,v:0.67,sfx:'maj7', from:'listeners'},  // #aa5e00
+    dom7:    {h:350, s:1.00,v:0.90,sfx:'7',    from:'designer'},  // #e40025
+    sus:     {h:148, s:1.00,v:0.80,sfx:'sus',  from:'designer'},  // #00cc5f
+    min7:    {h:209, s:0.61,v:0.98,sfx:'m7',   from:'designer'},  // #62b0fa
+    min:     {h:205, s:1.00,v:0.75,sfx:'m',    from:'listeners'},  // #0071c0
+    minmaj7: {h:205, s:1.00,v:0.75,sfx:'mM7',  from:'family:min'},  // #0071c0
+    dim:     {h:254, s:1.00,v:0.74,sfx:'dim',  from:'listeners'},  // #2d00bd
+    m7b5:    {h:254, s:1.00,v:0.74,sfx:'m7b5', from:'family:dim'},  // #2d00bd
+    dim7:    {h:254, s:1.00,v:0.74,sfx:'dim7', from:'family:dim'},  // #2d00bd
+    aug:     {h:293, s:1.00,v:0.80,sfx:'aug',  from:'designer'},  // #b600cd
 };
 
 // Which table is live. Switched by the button, the L key, or ?map=designed / ?map=listener.
