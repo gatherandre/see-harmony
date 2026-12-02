@@ -12,8 +12,11 @@ QUALS = ['maj', 'min', 'dom7', 'maj7', 'min7', 'hdim7', 'dim7', 'dim', 'aug', 's
 NICE = {'maj': 'major', 'min': 'minor', 'dom7': 'dominant 7th', 'maj7': 'major 7th',
         'min7': 'minor 7th', 'hdim7': 'half-dim', 'dim7': 'dim 7th', 'dim': 'diminished',
         'aug': 'augmented', 'sus4': 'sus4'}
-DESIGNED = {'maj': 42, 'maj7': 288, 'sus4': 58, 'dom7': 14, 'min': 235, 'min7': 200,
-            'hdim7': 320, 'dim': 348, 'dim7': 355, 'aug': 340}
+# OKLab hue angles. The elicitation instrument records H from oklchToRgb(L, C, H),
+# so participant hues are OKLab. These were previously the chord map's HSV hue
+# numbers used unconverted, which compared two different colour spaces and put every
+# designed hue 20-49 degrees off. Converted from CHORD_MAP_DESIGNED in index.html.
+DESIGNED = {'maj': 79.5, 'maj7': 318.4, 'sus4': 107.4, 'dom7': 34.0, 'min': 267.2, 'min7': 236.4, 'minmaj7': 253.6, 'hdim7': 343.0, 'dim': 12.6, 'dim7': 18.9, 'aug': 1.4}
 NPERM = 10000
 rng = np.random.default_rng(2026)
 
