@@ -12,12 +12,19 @@ Weighted circular mean per chord quality, weights = within × spread from each l
 own answers, permutation null with quality labels shuffled within each participant,
 10,000 permutations, Holm correction across the ten qualities.
 
+
+> **Correction, 2 December 2026.** The designed hues in this table were previously the
+> chord map's HSV values used unconverted against the participants' OKLab hues. Every
+> designed figure here is the corrected OKLab comparison. Nothing computed from
+> participant data alone changed. The preprint (10.5281/zenodo.24502606) still carries
+> the uncorrected figures and needs a new version.
+
 | chord quality | agreement | Holm p | listeners | designed | apart |
 |---|---|---|---|---|---|
-| minor | 0.652 | **0.0010** | 249° | 235° | 14° |
-| major 7th | 0.590 | **0.0018** | 60° | 288° | **132°** |
-| augmented | 0.627 | **0.0018** | 260° | 340° | 80° |
-| diminished | 0.595 | **0.0028** | 274° | 348° | 74° |
+| minor | 0.652 | **0.0010** | 249° | 267° | 18° |
+| major 7th | 0.590 | **0.0018** | 60° | 318° | **102°** |
+| augmented | 0.627 | **0.0018** | 260° | 1° | 101° |
+| diminished | 0.595 | **0.0028** | 274° | 13° | 98° |
 | major | 0.313 | 1.00 | — | | |
 | sus4 | 0.302 | 1.00 | — | | |
 | minor 7th | 0.222 | 1.00 | — | | |
@@ -58,10 +65,11 @@ against that listener's own mean directions.
 | | mean error |
 |---|---|
 | mapping learned from the other listeners | **69°** |
-| See Harmony's designed table | 87° |
+| See Harmony's designed table | 91° |
 | guessing | 90° |
 
-Learned closer for 28 of 32; paired Wilcoxon p = 0.0001. The advantage is concentrated
+Learned closer for 29 of 32; paired Wilcoxon p = 0.0001. The designed table sits at 91°
+against a chance level of 90°, so it carries no predictive value for an unseen listener. The advantage is concentrated
 in the qualities where listeners agreed. Where they did not — dominant 7th especially —
 the learned mapping is worse than the designed one, which is why a deployed map should
 take learned values only where agreement was demonstrated.
