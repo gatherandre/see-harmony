@@ -16,8 +16,9 @@ own answers, permutation null with quality labels shuffled within each participa
 > **Correction, 2 December 2026.** The designed hues in this table were previously the
 > chord map's HSV values used unconverted against the participants' OKLab hues. Every
 > designed figure here is the corrected OKLab comparison. Nothing computed from
-> participant data alone changed. The preprint (10.5281/zenodo.24502606) still carries
-> the uncorrected figures and needs a new version.
+> participant data alone changed. The preprint carries these corrected figures from
+> version 2 onward (10.5281/zenodo.24759487, published 2 December 2026); version 1
+> (10.5281/zenodo.24502607) carries the uncorrected ones and remains available.
 
 | chord quality | agreement | Holm p | listeners | designed | apart |
 |---|---|---|---|---|---|
