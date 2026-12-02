@@ -235,11 +235,15 @@ const CHORD_MAP_DESIGNED = {
 // red-orange for the dominant, green for suspended, blue for minor, violet for diminished,
 // magenta for augmented.
 //
-// Worst pair in OKLab: 14.8 (maj7 against dom7 - an amber and a crimson, which read
+// Worst pair in OKLab: 15.0 (maj7 against dom7 - an amber and a crimson, which read
 // apart easily at full-screen size even though the number is below the side-by-side
-// threshold). Four of 28 pairs fall below 22, all of them either
-// within a family or set by the listener data itself. The previous table's worst pair was
-// 3.6 - augmented and dim7 rendered as the same colour - with 17 of 55 pairs below 22.
+// threshold). Five of 28 pairs fall below 22, all of them either
+// within a family or set by the listener data itself. The intermediate table this replaced
+// - the elicited hues copied into HSV without conversion - had a worst pair of 3.6
+// (augmented and dim7 rendered as the same colour) with 17 of 55 below 22; the original
+// designed table was worse still, at 1.6 (dim against dim7) with 11 of 55 below 22.
+// (These figures are recomputed in study/palette_metrics.py; an earlier note here quoted
+// 14.8 and four of 28, which predated moving major to L=0.74 and maj7 to L=0.56.)
 const CHORD_MAP_LISTENER = {
     maj:     {h:34,  s:1.00,v:0.97,sfx:'',     from:'listeners:family'},  // #f78b00
     maj7:    {h:33,  s:1.00,v:0.67,sfx:'maj7', from:'listeners'},  // #aa5e00
