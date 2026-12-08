@@ -36,6 +36,10 @@
         @keyframes blink{0%,100%{opacity:0.7;}50%{opacity:0.15;}}
         #transport{display:none;position:fixed;bottom:64px;left:0;right:0;align-items:center;gap:10px;padding:8px 36px;background:rgba(5,5,8,0.85);border-top:1px solid rgba(255,255,255,0.07);pointer-events:all;z-index:10;}
         #transport.visible{display:flex;}
+        #pa-start{display:none;margin-left:6px;}
+        #pa-bar{display:none;position:fixed;left:50%;transform:translateX(-50%);gap:1px;background:var(--border);border-radius:2px;overflow:hidden;pointer-events:all;z-index:12;}
+        #pa-bar.visible{display:flex;}
+        body.pa #transport, body.pa #bottom-bar, body.pa #debug{display:none!important;}
         .t-btn{width:32px;height:32px;background:rgba(255,255,255,0.09);border:1px solid rgba(255,255,255,0.22);border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:11px;color:var(--fg-bright);transition:background 0.2s;flex-shrink:0;}
         .t-btn:hover{background:rgba(255,255,255,0.18);}
         #progress-wrap{flex:1;height:3px;background:rgba(255,255,255,0.15);border-radius:2px;cursor:pointer;}
@@ -105,7 +109,7 @@
 </div>
 <div id="ui" style="opacity:0;transition:opacity 1.2s;">
     <div id="top-bar">
-        <div id="wordmark">See Harmony<span>Neural Conservatory MVP · gatherandre · v69</span></div>
+        <div id="wordmark">See Harmony<span>Neural Conservatory MVP · gatherandre · v70</span></div>
         <div id="controls">
             <div class="btn-group">
                 <button class="btn active" id="btn-play"   onclick="setMode('play')">Play</button>
@@ -132,7 +136,16 @@
         <div id="progress-wrap" onclick="seekFile(event)"><div id="progress-fill"></div></div>
         <div id="time-display">0:00 / 0:00</div>
         <div id="file-name">—</div>
+        <button class="btn" id="pa-start" onclick="paStartAlong()" title="Play along with this recording and compare">Play along</button>
         <div id="stereo-badge" style="font-family:'JetBrains Mono',monospace;font-size:8px;letter-spacing:0.12em;padding:3px 7px;border:1px solid rgba(255,255,255,0.2);border-radius:2px;color:rgba(255,255,255,0.4);display:none;">MONO</div>
+    </div>
+    <div id="pa-bar">
+        <button class="btn" id="pa-b-stop"   onclick="paStop()">■ Stop</button>
+        <button class="btn" id="pa-b-ref"    onclick="paReplay('ref')">▶ Original</button>
+        <button class="btn" id="pa-b-take"   onclick="paReplay('take')">▶ You</button>
+        <button class="btn" id="pa-b-both"   onclick="paReplay('both')">▶ Both</button>
+        <button class="btn" id="pa-b-again"  onclick="paStartAlong()">↻ Play again</button>
+        <button class="btn" id="pa-b-exit"   onclick="paExit()">✕ Exit</button>
     </div>
     <div id="center-status">
         <div id="status-text">Ready</div>
@@ -2059,6 +2072,7 @@ async function loadFile(e) {
     document.getElementById('file-name').textContent = f.name.replace(/\.[^.]+$/, '');
     document.getElementById('time-display').textContent = '0:00 / ' + fmt(fileDuration);
     document.getElementById('transport').classList.add('visible');
+    paNewReference(f.name.replace(/\.[^.]+$/, ''));
     ribbon = []; resetHarmBuf();
     const badge = document.getElementById('stereo-badge');
     badge.style.display = 'block';
@@ -2103,6 +2117,7 @@ function playFile(){
         filePlaying=false; fileOffset=0; recording=false;
         document.getElementById('play-btn').textContent='▶';
         setStatus('Finished','press ▶ to replay');
+        paRefEnded();
     };
 }
 
@@ -2209,6 +2224,7 @@ function processVisuals(){
         V.orbH=emaHue(V.orbH,ambH,0.003); V.orbS=ema(V.orbS,0.55,0.003); V.orbV=ema(V.orbV,0.45,0.003);
         V.orbR=ema(V.orbR,dim*0.07,0.04); V.glow=ema(V.glow,0.28,0.04);
     }
+    try{ paAfterVisuals(); }catch(err){ console.error('[PA] capture', err); }
 }
 
 // ── Renderer ────────────────────────────────────────────────────
@@ -2400,7 +2416,469 @@ function draw(ts){
     }
 }
 
-function loop(ts){ draw(ts); requestAnimationFrame(loop); }
+// ── Play along ───────────────────────────────────────────────────
+// Play a recording once and the instrument keeps a trace of it: the chord, the orb's colour,
+// the background's colour and the loudness, twelve times a second. Then the student plays
+// along with it — the recording in their headphones, the microphone hearing only them — and
+// a second trace is recorded underneath. At the end the two are laid side by side with a
+// third that blends them, and any of the three can be replayed.
+//
+// Nothing here scores the student. The comparison marks where the two performances part —
+// a different chord, a softer passage — and leaves the judgement to the people listening.
+const PA_DT = 1/12;                  // seconds per trace frame (the ribbon's 83 ms)
+const PA_LEAD = 3;                   // seconds of count-in before the recording starts
+const PA = {
+    ref:null, take:null, state:'idle', startAt:0, src:null, out:null,
+    recNode:null, recSink:null, recChunks:[], recT0:null,
+    replay:null, cmp:null, cursor:0, savedKey:null,
+};
+
+function paFrame(){
+    return {label:currentChord.label||'', h:V.orbH, s:V.orbS, v:V.orbV,
+            L:V.skyL, a:V.skyA, b:V.skyB, rms:S.rms};
+}
+function paTrace(duration){
+    const n = Math.max(1, Math.ceil(duration/PA_DT));
+    return {n, duration, frames:new Array(n).fill(null), filled:0};
+}
+function paStore(tr, t){
+    const i = Math.floor(t/PA_DT);
+    if(i<0 || i>=tr.n) return;
+    if(!tr.frames[i]) tr.filled++;
+    tr.frames[i] = paFrame();
+}
+// Frames missed (a dropped animation frame, a seek) take the nearest recorded neighbour.
+function paFillGaps(tr){
+    let last = null;
+    for(let i=0;i<tr.n;i++){ if(tr.frames[i]) last=tr.frames[i]; else if(last) tr.frames[i]=last; }
+    let next = null;
+    for(let i=tr.n-1;i>=0;i--){ if(tr.frames[i]) next=tr.frames[i]; else if(next) tr.frames[i]=next; }
+    const blank = {label:'',h:HUE_WARM,s:0.5,v:0.4,L:0.3,a:0,b:0,rms:0};
+    for(let i=0;i<tr.n;i++) if(!tr.frames[i]) tr.frames[i]=blank;
+}
+function paAt(tr, t){ return tr.frames[clamp(Math.floor(t/PA_DT),0,tr.n-1)]; }
+
+function paRefReady(){
+    PA.ref.complete = true;
+    document.getElementById('pa-start').style.display='inline-block';
+}
+function paRefEnded(){
+    if(PA.ref && !PA.ref.complete && PA.ref.filled >= PA.ref.n*0.5) paRefReady();
+}
+function paNewReference(name){
+    if(PA.state!=='idle') paExit();
+    PA.ref = Object.assign(paTrace(fileDuration), {name, buffer:fileBuffer, complete:false});
+    PA.take = null; PA.cmp = null;
+    document.getElementById('pa-start').style.display='none';
+}
+
+// ── colour helpers for the blend ─────────────────────────────────
+function oklabToRgb(L,a,b){
+    const l=Math.pow(L+0.3963377774*a+0.2158037573*b,3);
+    const m=Math.pow(L-0.1055613458*a-0.0638541728*b,3);
+    const s=Math.pow(L-0.0894841775*a-1.2914855480*b,3);
+    const enc=c=>{c=clamp(c,0,1);return c<=0.0031308?12.92*c:1.055*Math.pow(c,1/2.4)-0.055;};
+    return [enc(4.0767416621*l-3.3077115913*m+0.2309699292*s),
+            enc(-1.2684380046*l+2.6097574011*m-0.3413193965*s),
+            enc(-0.0041960863*l-0.7034186147*m+1.7076147010*s)];
+}
+function rgbToHsv([r,g,b]){
+    const mx=Math.max(r,g,b), mn=Math.min(r,g,b), d=mx-mn;
+    let h=0;
+    if(d>0){ if(mx===r) h=60*(((g-b)/d)%6); else if(mx===g) h=60*((b-r)/d+2); else h=60*((r-g)/d+4); }
+    return [(h+360)%360, mx>0?d/mx:0, mx];
+}
+// Blend two frames halfway, in OKLab so the midpoint is a perceptual midpoint.
+function paBlendFrame(x, y){
+    const A=srgbToOklab(hsvToRgb(x.h,x.s,x.v)), B=srgbToOklab(hsvToRgb(y.h,y.s,y.v));
+    const [h,s,v]=rgbToHsv(oklabToRgb((A[0]+B[0])/2,(A[1]+B[1])/2,(A[2]+B[2])/2));
+    const label = x.label===y.label ? x.label : (x.label&&y.label ? x.label+' / '+y.label : x.label||y.label);
+    return {label, h, s, v, L:(x.L+y.L)/2, a:(x.a+y.a)/2, b:(x.b+y.b)/2, rms:(x.rms+y.rms)/2};
+}
+
+// ── capture, every frame ─────────────────────────────────────────
+function paAfterVisuals(){
+    if(!audioCtx) return;
+    // Reference: any time the loaded recording plays, its trace fills in.
+    if(PA.state==='idle' && PA.ref && inputMode==='file' && filePlaying && fileBuffer===PA.ref.buffer){
+        paStore(PA.ref, audioCtx.currentTime-fileStartAt);
+        if(!PA.ref.complete && PA.ref.filled >= PA.ref.n*0.97) paRefReady();
+    }
+    if(PA.state==='along'){
+        const t = audioCtx.currentTime-PA.startAt;
+        if(t<0) setStatus('Get ready', 'starting in '+Math.ceil(-t)+'…  headphones on');
+        else { paStore(PA.take, t); if(t>=0 && t<0.2) setStatus('',''); }
+        if(t >= PA.ref.duration+0.25) paFinishAlong();
+    }
+    if(PA.replay){
+        const r = PA.replay, t = r.from + (audioCtx.currentTime-r.startAt);
+        if(t >= PA.ref.duration){ paStopReplay(); return; }
+        r.t = t;
+        const f = r.which==='ref' ? paAt(PA.ref,t)
+                : r.which==='take' ? paAt(PA.take,t)
+                : paAt(PA.cmp.blend,t);
+        V.skyL=f.L; V.skyA=f.a; V.skyB=f.b; V.orbH=f.h; V.orbS=f.s; V.orbV=f.v;
+        currentChord = {hue:f.h, sat:f.s, val:f.v, label:f.label};
+    }
+}
+
+// The original must reach the headphones and never the analyser; the microphone must reach the
+// analyser and never the headphones. The app normally routes its analyser to the output as
+// well, so that connection is lifted while play-along is open.
+function paMonitor(off){
+    try{
+        if(off){ analyserNode.disconnect(audioCtx.destination); silentGain.gain.value=0; }
+        else analyserNode.connect(audioCtx.destination);
+    }catch(_){}
+}
+function paOut(){
+    if(!PA.out){ PA.out=audioCtx.createGain(); PA.out.connect(audioCtx.destination); }
+    return PA.out;
+}
+function paBar(which){
+    const bar=document.getElementById('pa-bar');
+    bar.classList.toggle('visible', which!=='none');
+    const along = which==='along';
+    document.getElementById('pa-b-stop').style.display  = along ? '' : 'none';
+    for(const id of ['pa-b-ref','pa-b-take','pa-b-both','pa-b-again','pa-b-exit'])
+        document.getElementById(id).style.display = along ? 'none' : '';
+}
+
+async function paStartAlong(){
+    if(!PA.ref || !PA.ref.complete || !fileBuffer) return;
+    if(PA.replay) paStopReplay();
+    paFillGaps(PA.ref);
+    stopFileInternal(); setMode('play');
+    if(audioCtx.state==='suspended') await audioCtx.resume();
+    // keep the key the recording's analysis found, so the live detector starts from it
+    PA.savedKey = {detectedKey, detectedMode, diatonicSet:[...diatonicSet], keyLocked};
+    try{ await startMic(); }
+    catch(err){ setStatus('No microphone', 'play-along needs the mic'); return; }
+    detectedKey=PA.savedKey.detectedKey; detectedMode=PA.savedKey.detectedMode;
+    diatonicSet=PA.savedKey.diatonicSet; keyLocked=PA.savedKey.keyLocked;
+    paMonitor(true);
+    document.body.classList.add('pa');
+    document.getElementById('rec-btn').style.display='none';
+
+    PA.take = paTrace(PA.ref.duration);
+    PA.cmp = null; PA.cursor = 0;
+
+    // record the microphone, sample-aligned to the audio clock
+    PA.recChunks=[]; PA.recT0=null;
+    PA.recNode = audioCtx.createScriptProcessor(4096,1,1);
+    PA.recSink = PA.recSink || (()=>{const g=audioCtx.createGain(); g.gain.value=0; g.connect(audioCtx.destination); return g;})();
+    PA.recNode.onaudioprocess = e=>{
+        if(PA.state!=='along') return;
+        if(PA.recT0===null) PA.recT0 = e.playbackTime - e.inputBuffer.duration;
+        PA.recChunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    };
+    micSource.connect(PA.recNode); PA.recNode.connect(PA.recSink);
+
+    PA.src = audioCtx.createBufferSource();
+    PA.src.buffer = PA.ref.buffer;
+    PA.src.connect(paOut());
+    PA.startAt = audioCtx.currentTime + PA_LEAD;
+    PA.src.start(PA.startAt);
+    ribbon=[]; recording=true; PA.state='along';
+    updateRecBtn(); paBar('along');
+}
+
+function paStop(){ if(PA.state==='along') paFinishAlong(); }
+
+function paFinishAlong(){
+    if(PA.state!=='along') return;
+    const playedTo = audioCtx.currentTime-PA.startAt;
+    if(PA.src){ try{PA.src.stop();}catch(_){} try{PA.src.disconnect();}catch(_){} PA.src=null; }
+    if(PA.recNode){ try{micSource.disconnect(PA.recNode);}catch(_){} try{PA.recNode.disconnect();}catch(_){} PA.recNode=null; }
+    recording=false; updateRecBtn();
+    if(micSource){ try{micSource.disconnect();}catch(_){} micSource=null; }
+    if(micStream){ micStream.getTracks().forEach(t=>t.stop()); micStream=null; }
+    inputMode='pa';
+
+    // the take's audio, placed on the song's clock
+    const len = PA.recChunks.reduce((a,c)=>a+c.length,0);
+    if(len>0){
+        const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate), ch=buf.getChannelData(0);
+        let o=0; for(const c of PA.recChunks){ ch.set(c,o); o+=c.length; }
+        PA.take.audio = buf;
+        PA.take.offset = PA.recT0 - PA.startAt;
+    }
+    PA.take.playedTo = clamp(playedTo, 0, PA.ref.duration);
+    paFillGaps(PA.take);
+    PA.cmp = paCompare(PA.ref, PA.take);
+    PA.state='compare'; paBar('compare');
+    setStatus('', '');
+}
+
+// ── comparison ───────────────────────────────────────────────────
+// Two chords that share a root and a triad and differ only in whether a seventh was heard are
+// the detector's least reliable call: on plucked strings the seventh carries about a third of
+// the energy it has on a piano. Those are marked apart from chords that are plainly different.
+const PA_TRIAD = {'':'maj','6':'maj','add9':'maj','7':'maj','9':'maj','maj7':'maj','maj9':'maj',
+    'm':'min','m6':'min','m7':'min','m9':'min','mM7':'min','mMaj7':'min',
+    'dim':'dim','dim7':'dim','m7b5':'dim','aug':'aug'};
+function paSplit(label){
+    const root = (label.length>1 && (label[1]==='#'||label[1]==='b')) ? label.slice(0,2) : label.slice(0,1);
+    return [root, label.slice(root.length)];
+}
+function paDiffKind(a, b){
+    const [ra,sa]=paSplit(a), [rb,sb]=paSplit(b);
+    const plain = q => q==='' || q==='m' || q==='dim';
+    if(ra===rb && PA_TRIAD[sa] && PA_TRIAD[sa]===PA_TRIAD[sb] && (plain(sa)!==plain(sb))) return 'seventh';
+    return 'chord';
+}
+function paCompare(R, T){
+    const n = R.n, end = Math.min(n, Math.ceil((T.playedTo||R.duration)/PA_DT));
+    // The live detector reports a chord a little after it is played. Find the delay that best
+    // lines the take's chords up with the recording's (up to 3 s) and compare chords at that delay.
+    let lag=0, best=-1;
+    for(let k=0;k<=36;k++){
+        let same=0, cnt=0;
+        for(let i=0;i+k<end;i++){
+            const a=R.frames[i].label, b=T.frames[i+k].label;
+            if(!a||!b) continue; cnt++; if(a===b) same++;
+        }
+        const sc = cnt ? same/cnt : 0;
+        if(sc>best){ best=sc; lag=k; }
+    }
+    const aligned = i => T.frames[Math.min(n-1, i+lag)];
+
+    // Places where the chords differ for at least half a second. The quarter-second either side
+    // of a change in the recording is ignored: two detectors never switch at the same instant,
+    // and that sliver is timing, not harmony.
+    const MIN = Math.round(0.5/PA_DT), EDGE = 3, diffs=[];
+    const nearChange = new Uint8Array(end);
+    for(let i=1;i<end;i++) if(R.frames[i].label!==R.frames[i-1].label)
+        for(let j=Math.max(0,i-EDGE); j<=Math.min(end-1,i+EDGE); j++) nearChange[j]=1;
+    let run=null;
+    const close = ()=>{ if(run && run.end-run.start+1>=MIN){ run.kind=paDiffKind(run.ref,run.you); diffs.push(run);} run=null; };
+    for(let i=0;i<end;i++){
+        const a=R.frames[i].label, b=aligned(i).label;
+        if(a && b && a!==b && !nearChange[i]){
+            if(run && run.ref===a && run.you===b && run.end===i-1) run.end=i;
+            else { close(); run={start:i,end:i,ref:a,you:b}; }
+        } else close();
+    }
+    close();
+
+    // Dynamics: each performance measured against its own typical level, so a quiet microphone
+    // is not mistaken for a quiet player. Loudness is compared at the same moment (it has no
+    // recognition delay), smoothed over two seconds so the decay of a single note is not read as
+    // playing softly, and marked where the take is 6 dB softer or louder for at least 1.5 s.
+    const W2 = 12;                                   // half-window, frames (1 s each side)
+    const rel = (frames)=>{
+        const v=[]; for(let i=0;i<end;i++) v.push(20*Math.log10(Math.max(frames[i].rms,1e-5)));
+        const sorted=[...v].sort((x,y)=>x-y), med=sorted[sorted.length>>1]||0;
+        const out=[];
+        for(let i=0;i<v.length;i++){
+            let a=0,c=0; for(let j=Math.max(0,i-W2); j<=Math.min(v.length-1,i+W2); j++){ a+=v[j]; c++; }
+            out.push(a/c-med);
+        }
+        return out;
+    };
+    const rd = rel(R.frames), yd = rel(T.frames);
+    const refLevel = i => R.frames[i].rms > 0.002;
+    const MIN_DYN = Math.round(1.5/PA_DT), dyn=[]; let dr=null;
+    const shut = ()=>{ if(dr && dr.end-dr.start+1>=MIN_DYN) dyn.push(dr); dr=null; };
+    for(let i=0;i<end;i++){
+        const d = yd[i]-rd[i];
+        const kind = !refLevel(i) ? null : d<=-6 ? 'softer' : d>=6 ? 'louder' : null;
+        if(kind && dr && dr.kind===kind) dr.end=i;
+        else { shut(); if(kind) dr={start:i,end:i,kind}; }
+    }
+    shut();
+
+    const blend = paTrace(R.duration);
+    for(let i=0;i<n;i++){ blend.frames[i] = paBlendFrame(R.frames[i], aligned(i)); }
+    blend.filled = n;
+    return {lag:lag*PA_DT, diffs, dyn, blend, end};
+}
+
+// ── replay ───────────────────────────────────────────────────────
+function paReplay(which){
+    if(PA.state!=='compare') return;
+    if(PA.replay) paStopReplay();
+    if(which!=='ref' && !(PA.take && PA.take.audio)) which = which==='both' ? 'ref' : which;
+    const from = PA.cursor || 0, when = audioCtx.currentTime + 0.05, srcs=[];
+    const play = (buf, songStart)=>{
+        // songStart: where on the song's clock this buffer's first sample belongs
+        const s = audioCtx.createBufferSource(); s.buffer=buf;
+        s.connect(paOut()); s.connect(analyserNode);
+        const off = from - songStart;
+        if(off >= 0){ if(off < buf.duration) s.start(when, off); else return; }
+        else s.start(when - off, 0);
+        srcs.push(s);
+    };
+    if(which==='ref' || which==='both') play(PA.ref.buffer, 0);
+    if(which==='take' || which==='both') if(PA.take.audio) play(PA.take.audio, PA.take.offset||0);
+    PA.replay = {which, from, startAt:when, srcs, t:from};
+    for(const id of ['pa-b-ref','pa-b-take','pa-b-both'])
+        document.getElementById(id).classList.toggle('active', id==='pa-b-'+which);
+    setStatus('', '');
+}
+function paStopReplay(){
+    if(!PA.replay) return;
+    for(const s of PA.replay.srcs){ try{s.stop();}catch(_){} try{s.disconnect();}catch(_){} }
+    PA.cursor = PA.replay.t >= PA.ref.duration-0.1 ? 0 : PA.replay.t;
+    PA.replay = null;
+    for(const id of ['pa-b-ref','pa-b-take','pa-b-both']) document.getElementById(id).classList.remove('active');
+}
+
+function paExit(){
+    if(PA.state==='along') paFinishAlong();
+    paStopReplay();
+    PA.state='idle';
+    paBar('none'); paMonitor(false);
+    document.body.classList.remove('pa');
+    if(fileBuffer){
+        inputMode='file';
+        document.getElementById('transport').classList.add('visible');
+    }
+    setStatus('', '');
+}
+
+// ── drawing ──────────────────────────────────────────────────────
+// A lane of trace frames between song times t0 and t1, drawn into the box x,y,w,h.
+// shift reads the trace that many seconds later (to line a take up with the recording);
+// upto stops drawing past the end of what was recorded.
+function paLane(tr, x, y, w, h, t0, t1, upto, shift=0){
+    cx2.fillStyle='rgba(255,255,255,0.03)'; cx2.fillRect(x,y,w,h);
+    const step = Math.max(1, Math.floor(w/1400)), names=[], runs=[];
+    let lastLabel=null, lastX=-1e9;
+    for(let px=0; px<w; px+=step){
+        const t = t0 + (t1-t0)*px/w, tt = t+shift;
+        if(t<0 || tt<0 || tt>=tr.duration || (upto!==undefined && tt>upto)) continue;
+        const f = paAt(tr, tt);
+        if(!f) continue;                       // not recorded yet
+        cx2.fillStyle = hsvCss(f.h, f.s, f.v, 0.95);
+        cx2.fillRect(x+px, y, step+0.6, h);
+        if(f.label!==lastLabel){ runs.push({label:f.label, x0:px, x1:px, t0:tt, t1:tt}); lastLabel=f.label; }
+        else if(runs.length){ runs[runs.length-1].x1=px; runs[runs.length-1].t1=tt; }
+    }
+    // name a stretch only if it lasts long enough to mean something — not the sliver of
+    // disagreement every chord change leaves behind
+    for(const r of runs)
+        if(r.label && r.t1-r.t0>=0.45 && r.x1-r.x0>=18 && r.x0-lastX>34){ names.push([r.label, x+r.x0]); lastX=r.x0; }
+    if(colourOnly) return;
+    cx2.font="300 10px 'JetBrains Mono',monospace"; cx2.textAlign='left'; cx2.textBaseline='top';
+    for(const [label, nx] of names){
+        cx2.fillStyle='rgba(5,5,8,0.55)'; cx2.fillRect(nx+1, y+2, cx2.measureText(label).width+5, 14);
+        cx2.fillStyle='rgba(255,255,255,0.92)'; cx2.fillText(label, nx+3, y+4);
+    }
+}
+function paLaneTitle(txt, x, y){
+    cx2.font="300 9px 'JetBrains Mono',monospace";
+    cx2.textAlign='left'; cx2.textBaseline='bottom';
+    cx2.fillStyle='rgba(255,255,255,0.45)';
+    cx2.fillText(txt, x, y-3);
+}
+
+function paOverlay(ts){
+    if(!cx2 || PA.state==='idle') return;
+    const pad = W<640 ? 16 : 36;
+
+    if(PA.state==='along'){
+        // Two lanes. The recording's lane runs ahead of the playhead, so the coming chords are
+        // visible before they arrive; the student's lane fills in behind it.
+        const h = Math.min(170, Math.max(130, H*0.2)), y0 = H-h;
+        cx2.fillStyle='#050508'; cx2.fillRect(0,y0,W,h);
+        const t = audioCtx.currentTime-PA.startAt;
+        const span = 10, t0 = t-span*0.35, t1 = t+span*0.65;
+        const w = W-2*pad, lh = (h-56)/2;
+        const yA = y0+22, yB = yA+lh+22;
+        paLaneTitle('ORIGINAL — '+(PA.ref.name||''), pad, yA);
+        paLane(PA.ref, pad, yA, w, lh, t0, t1);
+        paLaneTitle('YOU', pad, yB);
+        paLane(PA.take, pad, yB, w, lh, t0, t1, t);
+        const px = pad + w*0.35;
+        cx2.fillStyle='rgba(255,255,255,0.8)'; cx2.fillRect(px-1, yA-4, 2, yB+lh-yA+8);
+        cx2.font="300 9px 'JetBrains Mono',monospace"; cx2.textAlign='right'; cx2.textBaseline='bottom';
+        cx2.fillStyle='rgba(255,255,255,0.45)';
+        cx2.fillText(fmt(Math.max(0,t))+' / '+fmt(PA.ref.duration), W-pad, yA-3);
+        return;
+    }
+
+    // Compare: the whole song in three lanes, with marks where the take parts from the record.
+    const h = Math.max(260, Math.min(H*0.42, 380)), y0 = H-h;
+    cx2.fillStyle='#050508'; cx2.fillRect(0,y0,W,h);
+    const w = W-2*pad, D = PA.ref.duration, cmp = PA.cmp;
+    const TOP = 62, BOT = 30, gap = 24;
+    const lh = (h-TOP-BOT-2*gap)/3;
+    const yR = y0+TOP, yY = yR+lh+gap, yB = yY+lh+gap;
+    const X = t => pad + w*clamp(t/D,0,1);
+
+    // summary — description, not a score
+    const nc = cmp.diffs.filter(d=>d.kind==='chord').length, n7 = cmp.diffs.length-nc;
+    const ns = cmp.dyn.filter(d=>d.kind==='softer').length, nl = cmp.dyn.length-ns;
+    const plural = (k,w)=>`${k} ${w}${k===1?'':'s'}`;
+    const parts = [];
+    parts.push(nc ? plural(nc,'place')+' where your chord differs from the record’s'
+                  : 'no place where your chord plainly differs from the record’s');
+    if(n7) parts.push(plural(n7,'place')+' where only the seventh differs');
+    if(ns) parts.push(plural(ns,'softer passage'));
+    if(nl) parts.push(plural(nl,'louder passage'));
+    cx2.font="300 11px 'JetBrains Mono',monospace"; cx2.textAlign='left'; cx2.textBaseline='top';
+    cx2.fillStyle='rgba(255,255,255,0.78)';
+    cx2.fillText(parts.join('  ·  '), pad, y0+12);
+    cx2.font="300 9px 'JetBrains Mono',monospace"; cx2.fillStyle='rgba(255,255,255,0.38)';
+    cx2.fillText(`chords are compared ${cmp.lag.toFixed(1)} s apart, the time it took to recognise yours`
+        + (n7 ? '  ·  dashed: the detector is least sure whether a seventh is there — listen and decide' : ''), pad, y0+30);
+
+    paLaneTitle('ORIGINAL', pad, yR); paLane(PA.ref,   pad, yR, w, lh, 0, D);
+    paLaneTitle('YOU', pad, yY);
+    paLane(PA.take, pad, yY, w, lh, 0, D, PA.take.playedTo, cmp.lag);
+    paLaneTitle('BLEND — neither of you, both of you', pad, yB);
+    paLane(cmp.blend, pad, yB, w, lh, 0, D, Math.max(0, PA.take.playedTo-cmp.lag));
+
+    // chord differences: a bracket on the YOU lane and the two chords named
+    cx2.strokeStyle='rgba(255,255,255,0.85)'; cx2.lineWidth=1.5;
+    for(const d of cmp.diffs){
+        const x0 = X(d.start*PA_DT), x1 = Math.max(X((d.end+1)*PA_DT), x0+3);
+        cx2.setLineDash(d.kind==='seventh' ? [4,3] : []);
+        cx2.strokeRect(x0, yY-2, x1-x0, lh+4);
+        cx2.setLineDash([]);
+        if(x1-x0 > 46 && !colourOnly){
+            cx2.font="300 9px 'JetBrains Mono',monospace"; cx2.textAlign='left'; cx2.textBaseline='bottom';
+            cx2.fillStyle='rgba(255,255,255,0.9)';
+            cx2.fillText(`${d.ref} → ${d.you}`, x0+2, yY+lh-2);
+        }
+    }
+    // dynamics under the YOU lane
+    for(const d of cmp.dyn){
+        const x0 = X(d.start*PA_DT), x1 = X((d.end+1)*PA_DT);
+        cx2.fillStyle = 'rgba(255,255,255,0.55)';
+        cx2.fillRect(x0, yY+lh+4, x1-x0, 3);
+        cx2.font="300 9px 'JetBrains Mono',monospace"; cx2.textAlign='left'; cx2.textBaseline='top';
+        cx2.fillStyle='rgba(255,255,255,0.6)';
+        cx2.fillText(d.kind, x0, yY+lh+8);
+    }
+    // playhead or cursor across all three lanes
+    const tp = PA.replay ? PA.replay.t : PA.cursor;
+    cx2.fillStyle = PA.replay ? 'rgba(255,255,255,0.9)' : 'rgba(255,255,255,0.45)';
+    cx2.fillRect(X(tp)-1, yR-6, 2, yB+lh-yR+12);
+    cx2.font="300 9px 'JetBrains Mono',monospace"; cx2.textAlign='right'; cx2.textBaseline='top';
+    cx2.fillStyle='rgba(255,255,255,0.4)';
+    cx2.fillText(fmt(tp)+' / '+fmt(D)+'  ·  click the lanes to choose where replay starts', W-pad, y0+h-20);
+    PA.lanes = {x:pad, w, y0:yR-6, y1:yB+lh+6, D};
+}
+
+// Click on the comparison lanes to choose where replay starts.
+document.addEventListener('click', e=>{
+    if(PA.state!=='compare' || !PA.lanes) return;
+    const L = PA.lanes;
+    if(e.clientY<L.y0 || e.clientY>L.y1 || e.clientX<L.x || e.clientX>L.x+L.w) return;
+    const t = clamp((e.clientX-L.x)/L.w,0,1)*L.D;
+    const playing = PA.replay ? PA.replay.which : null;
+    if(playing) paStopReplay();
+    PA.cursor = t;
+    if(playing) paReplay(playing);
+});
+
+function loop(ts){
+    draw(ts);
+    try{ paOverlay(ts); }catch(err){ console.error('[PA] overlay', err); }
+    requestAnimationFrame(loop);
+}
 
 // ── Diagnostic — dumps chord analyser state to console ───────────
 function runDiagnostic(){
