@@ -102,14 +102,14 @@
 <button id="diag-btn" onclick="runDiagnostic()" style="display:none;position:fixed;bottom:150px;left:36px;font-family:'JetBrains Mono',monospace;font-size:9px;padding:5px 10px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.2);color:rgba(255,255,255,0.6);cursor:pointer;border-radius:2px;z-index:20;">⬡ diagnose</button>
 <div id="overlay">
     <div id="overlay-title">See Harmony</div>
-    <div id="overlay-sub">Neural Conservatory · Synesthetic Music Feedback · v70.3</div>
+    <div id="overlay-sub">Neural Conservatory · Synesthetic Music Feedback · v70.4</div>
     <div id="overlay-desc">A real-time visual field that listens to your playing and renders harmony as colour, timbre as saturation, and tension as warmth.</div>
     <button id="start-btn" onclick="init()">Begin</button>
     <div id="error-msg"></div>
 </div>
 <div id="ui" style="opacity:0;transition:opacity 1.2s;">
     <div id="top-bar">
-        <div id="wordmark">See Harmony<span>Neural Conservatory MVP · gatherandre · v70.3</span></div>
+        <div id="wordmark">See Harmony<span>Neural Conservatory MVP · gatherandre · v70.4</span></div>
         <div id="controls">
             <div class="btn-group">
                 <button class="btn active" id="btn-play"   onclick="setMode('play')">Play</button>
@@ -1741,12 +1741,72 @@ function maybeServerChord(){
         // when two consecutive votes agree. Tested offline on a composer-
         // annotated recording: back-and-forth flips 13 -> 2, changes per
         // played chord 1.95 -> 1.45, accuracy and lag unchanged.
-        const vote = micVote(result, currentChord.label);
+        const vote = withBass(micVote(result, currentChord.label), bassPc(win));
         if(vote === micChord.lastResult && vote !== currentChord.label){
             const c = chordColour(vote); if(c) currentChord = c;
         }
         micChord.lastResult = vote;
     });
+}
+
+// ── the bass note (v70.4) ───────────────────────────────────────
+// A maj7 chord carries a whole minor triad on top of its root (Cmaj7 = C + E G B), and the
+// detector tends to name the triad. A musician tells Cmaj7 from Em by what is underneath, so
+// we look underneath: low-pass at 400 Hz, keep every 8th sample, a 4096-point FFT, energy per
+// semitone from D2 to G3, and the lowest peak within 15% of the strongest is the bass. When
+// the chord's notes plus that bass make a maj7, 7, m7 or m7b5 built on the bass, that is the
+// chord. Tested on a real nylon-string take of "I Miss You All": exact chords 70% -> 74%,
+// roots 85% -> 89%, bass note right 87% of the time.
+const BASS_LP = (()=>{                 // 4th-order Butterworth at 400 Hz for 22 050 Hz, two biquads
+    const fs=22050, f0=400, out=[];
+    for(const Q of [0.5411961, 1.3065630]){
+        const w=2*Math.PI*f0/fs, al=Math.sin(w)/(2*Q), c=Math.cos(w), a0=1+al;
+        out.push({b0:(1-c)/2/a0, b1:(1-c)/a0, b2:(1-c)/2/a0, a1:-2*c/a0, a2:(1-al)/a0});
+    }
+    return out;
+})();
+function fftMag2(re){                  // in-place radix-2 FFT of a real array, returns |X|^2
+    const n=re.length, im=new Float64Array(n);
+    for(let i=1,j=0;i<n;i++){ let bit=n>>1; for(;j&bit;bit>>=1) j^=bit; j^=bit;
+        if(i<j){ const t=re[i]; re[i]=re[j]; re[j]=t; } }
+    for(let len=2;len<=n;len<<=1){
+        const ang=-2*Math.PI/len, wr=Math.cos(ang), wi=Math.sin(ang);
+        for(let i=0;i<n;i+=len){ let cr=1, ci=0;
+            for(let k=0;k<len/2;k++){
+                const a=i+k, b=a+len/2, xr=re[b]*cr-im[b]*ci, xi=re[b]*ci+im[b]*cr;
+                re[b]=re[a]-xr; im[b]=im[a]-xi; re[a]+=xr; im[a]+=xi;
+                const t=cr*wr-ci*wi; ci=cr*wi+ci*wr; cr=t; } } }
+    const m=new Float64Array(n/2+1); for(let k=0;k<=n/2;k++) m[k]=re[k]*re[k]+im[k]*im[k]; return m;
+}
+function bassPc(x22){                  // x22: about one second at 22 050 Hz; returns 0..11 or -1
+    const n=x22.length; if(n<4096) return -1;
+    let s=[0,0,0,0];                   // two biquad states
+    const d=new Float64Array(4096); let m=0, e2=0;
+    for(let i=0;i<n;i++){
+        let v=x22[i];
+        for(let q=0;q<2;q++){ const f=BASS_LP[q], z=s.slice(q*2,q*2+2);
+            const y=f.b0*v+z[0]; s[q*2]=f.b1*v-f.a1*y+z[1]; s[q*2+1]=f.b2*v-f.a2*y; v=y; }
+        if(i%8===0 && m<4096){ d[m++]=v; e2+=v*v; }
+    }
+    if(e2<1e-7*m) return -1;           // nothing down there
+    for(let i=0;i<m;i++) d[i]*=0.5-0.5*Math.cos(2*Math.PI*i/(m-1));
+    const X=fftMag2(d), fs=22050/8, e=new Float64Array(128);
+    for(let k=1;k<X.length;k++){ const f=k*fs/4096; if(f<=60||f>=210) continue;
+        e[Math.round(12*Math.log2(f/440)+69)]+=X[k]; }
+    let top=0; for(let k=38;k<56;k++) top=Math.max(top,e[k]); if(!(top>0)) return -1;
+    for(let k=38;k<56;k++) if(e[k]>=0.15*top && e[k]>=e[k-1] && e[k]>=e[k+1]) return k%12;
+    return -1;
+}
+const BASS_Q = {maj7:[0,4,7,11], '7':[0,4,7,10], m7:[0,3,7,10], m7b5:[0,3,6,10]};
+function withBass(label, b){
+    if(!label || b<0 || typeof paNotes!=='function') return label;
+    const n = paNotes(label); if(!n || n.includes(b)) return label;
+    const u = new Set([...n, b]);
+    for(const q in BASS_Q){
+        const want = BASS_Q[q].map(i=>(b+i)%12);
+        if(want.length===u.size && want.every(x=>u.has(x))) return NOTES[b]+q;
+    }
+    return label;
 }
 
 // ── Pyodide Web Worker ──────────────────────────────────────────
@@ -2638,6 +2698,49 @@ function paFinishAlong(){
     PA.cmp = paCompare(PA.ref, PA.take);
     PA.state='compare'; paBar('compare');
     setStatus('', '');
+    paAnalyseTake();
+}
+
+// v70.4: the live detector names a chord about three seconds after it is played (a second of
+// listening, two readings that must agree, the trip to the server, the interface). The record
+// was analysed in one piece and pays none of that. So once the take is over it is analysed the
+// same way the record was, and the two are compared at the same moment. Tested on a real take:
+// the live chords line up with the record's only after a 3 s shift; the take analysed this way
+// lines up at zero. The live comparison shows first and is replaced when this finishes.
+async function paAnalyseTake(){
+    const take = PA.take; if(!take || !take.audio) return;
+    let res, mono;
+    try{
+        res = await serverAnalyzeFile(take.audio);
+        mono = await resampleMono22k(take.audio);
+    }catch(err){ console.warn('[Play along] take analysis failed, keeping the live chords', err); take.analysisFailed=true; setStatus('',''); return; }
+    setStatus('','');
+    if(PA.take!==take || PA.state!=='compare') return;
+    if(!res || !res.timeline || !res.timeline.length){ take.analysisFailed=true; return; }
+    const off = take.offset||0, SR=22050, tl = res.timeline;
+    // each run of the timeline, named with the bass note underneath it (majority over its seconds)
+    const runs = tl.map((e,k)=>({t0:e.t+off, t1:(k+1<tl.length ? tl[k+1].t : take.audio.duration)+off, chord:e.chord}));
+    for(const r of runs){
+        if(!r.chord || r.chord==='N'){ r.label=''; continue; }
+        const votes = {};
+        for(let t=r.t0; t+1<=r.t1+0.25; t+=0.5){
+            const a = Math.round((t-off)*SR); if(a<0 || a+SR>mono.length) continue;
+            const l = withBass(r.chord, bassPc(mono.subarray(a, a+SR))); votes[l]=(votes[l]||0)+1;
+        }
+        let best=r.chord, bn=0; for(const l in votes) if(votes[l]>bn){ bn=votes[l]; best=l; }
+        r.label = best;
+    }
+    take.liveLabels = take.frames.map(f=>f?f.label:'');
+    let k=0;
+    for(let i=0;i<take.n;i++){
+        const t=i*PA_DT; while(k+1<runs.length && runs[k+1].t0<=t) k++;
+        const label = (runs[k] && runs[k].t0<=t) ? runs[k].label : '';
+        const c = chordColour(label) || {hue:HUE_WARM, sat:0.5, val:0.4};
+        take.frames[i] = Object.assign({}, take.frames[i], {label, h:c.hue, s:c.sat, v:c.val});
+    }
+    take.offline = true;
+    PA.cmp = paCompare(PA.ref, take, 0);
+    PA.cmp.offline = true;
 }
 
 // ── comparison ───────────────────────────────────────────────────
@@ -2677,7 +2780,7 @@ function paLaptopMic(stream){
         return /built.?in|internal|integrad|interno|macbook|laptop|array|realtek/i.test(l);
     }catch(_){ return false; }
 }
-function paCompare(R, T){
+function paCompare(R, T, fixedLag){
     const n = R.n, end = Math.min(n, Math.ceil((T.playedTo||R.duration)/PA_DT));
     // The live detector reports a chord a little after it is played. Find the delay that best
     // lines the take's chords up with the recording's (up to 3 s) and compare chords at that delay.
@@ -2691,6 +2794,7 @@ function paCompare(R, T){
         const sc = cnt ? same/cnt : 0;
         if(sc>best){ best=sc; lag=k; }
     }
+    if(fixedLag!==undefined) lag = fixedLag;
     const aligned = i => T.frames[Math.min(n-1, i+lag)];
 
     // Places where the chords differ for at least half a second. The quarter-second either side
@@ -2792,13 +2896,14 @@ async function paSaveTake(){
         const runs = tr => { const out=[]; let last=null;
             tr.frames.forEach((f,i)=>{ const l=f?f.label:''; if(l!==last){ out.push([+(i*PA_DT).toFixed(3), l]); last=l; } }); return out; };
         const meta = {
-            app:'See Harmony', version:'v70.3', saved:new Date().toISOString(),
+            app:'See Harmony', version:'v70.4', saved:new Date().toISOString(),
             record:PA.ref.name||'', recordDuration:PA.ref.duration, mic:PA.micLabel||'', laptopMic:!!PA.laptopMic,
             sampleRate:SR, takeOffset:PA.take.offset||0, playedTo:PA.take.playedTo,
             key:PA.savedKey ? {key:PA.savedKey.detectedKey, mode:PA.savedKey.detectedMode} : null,
             frameSeconds:PA_DT, lagSeconds:PA.cmp.lag,
             recordAnalysis:(typeof chordTimeline!=='undefined' && chordTimeline) ? chordTimeline.map(e=>[+(+e.t).toFixed(3), e.chord]) : [],
-            recordLane:runs(PA.ref), takeLane:runs(PA.take),
+            recordLane:runs(PA.ref), takeLane:runs(PA.take), takeAnalysedLikeRecord:!!PA.take.offline,
+            takeLiveLane: PA.take.liveLabels ? (()=>{ const o=[]; let l=null; PA.take.liveLabels.forEach((x,i)=>{ if(x!==l){ o.push([+(i*PA_DT).toFixed(3),x]); l=x; } }); return o; })() : null,
             diffs:PA.cmp.diffs.map(d=>({start:d.start*PA_DT, end:(d.end+1)*PA_DT, ref:d.ref, you:d.you, kind:d.kind})),
             dynamics:PA.cmp.dyn.map(d=>({start:d.start*PA_DT, end:(d.end+1)*PA_DT, kind:d.kind})),
         };
@@ -2923,7 +3028,9 @@ function paOverlay(ts){
     cx2.fillStyle='rgba(255,255,255,0.78)';
     cx2.fillText(parts.join('  ·  '), pad, y0+12);
     cx2.font="300 9px 'JetBrains Mono',monospace"; cx2.fillStyle='rgba(255,255,255,0.38)';
-    const notes = [`chords are compared ${cmp.lag.toFixed(1)} s apart, the time it took to recognise yours`];
+    const notes = [cmp.offline ? 'your take was analysed the way the record was, so chords are compared at the same moment'
+        : PA.take && PA.take.audio && !PA.take.analysisFailed ? `analysing your take…  (for now, chords compared ${cmp.lag.toFixed(1)} s apart, the time it took to recognise yours)`
+        : `chords are compared ${cmp.lag.toFixed(1)} s apart, the time it took to recognise yours`];
     if(n7||nr) notes.push('dashed: '+[n7?'the detector is least sure whether a seventh is there':'',
         nr?'every note heard fits the record’s chord, but not its root':''].filter(Boolean).join('; ')+' — listen and decide');
     cx2.fillText(notes.join('  ·  '), pad, y0+30);
