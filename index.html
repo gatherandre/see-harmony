@@ -109,7 +109,7 @@
 </div>
 <div id="ui" style="opacity:0;transition:opacity 1.2s;">
     <div id="top-bar">
-        <div id="wordmark">See Harmony<span>Neural Conservatory MVP · gatherandre · v70.1</span></div>
+        <div id="wordmark">See Harmony<span>Neural Conservatory MVP · gatherandre · v70.2</span></div>
         <div id="controls">
             <div class="btn-group">
                 <button class="btn active" id="btn-play"   onclick="setMode('play')">Play</button>
@@ -2581,6 +2581,7 @@ async function paStartAlong(){
     PA.savedKey = {detectedKey, detectedMode, diatonicSet:[...diatonicSet], keyLocked};
     try{ await startMic(); }
     catch(err){ setStatus('No microphone', 'play-along needs the mic'); return; }
+    PA.laptopMic = paLaptopMic(micStream);
     detectedKey=PA.savedKey.detectedKey; detectedMode=PA.savedKey.detectedMode;
     diatonicSet=PA.savedKey.diatonicSet; keyLocked=PA.savedKey.keyLocked;
     paMonitor(true);
@@ -2652,7 +2653,27 @@ function paDiffKind(a, b){
     const [ra,sa]=paSplit(a), [rb,sb]=paSplit(b);
     const plain = q => q==='' || q==='m' || q==='dim';
     if(ra===rb && PA_TRIAD[sa] && PA_TRIAD[sa]===PA_TRIAD[sb] && (plain(sa)!==plain(sb))) return 'seventh';
+    // Every note heard belongs to the record's chord, but the root is missing: G7 without its G
+    // reads as Bdim, Cmaj7 without its C as Em. A laptop microphone hears almost nothing below
+    // about 200 Hz, so this is usually the bass going missing, not a wrong chord.
+    const A = paNotes(a), B = paNotes(b);
+    if(A && B && ra!==rb && B.length < A.length+1 && B.every(x=>A.includes(x))) return 'rootless';
     return 'chord';
+}
+const PA_PC = {C:0,'C#':1,Db:1,D:2,'D#':3,Eb:3,E:4,F:5,'F#':6,Gb:6,G:7,'G#':8,Ab:8,A:9,'A#':10,Bb:10,B:11};
+const PA_Q = {'':[0,4,7],'m':[0,3,7],'7':[0,4,7,10],'maj7':[0,4,7,11],'m7':[0,3,7,10],'6':[0,4,7,9],
+    'm6':[0,3,7,9],'dim':[0,3,6],'dim7':[0,3,6,9],'m7b5':[0,3,6,10],'aug':[0,4,8],'sus2':[0,2,7],'sus4':[0,5,7],
+    '9':[0,4,7,10,2],'maj9':[0,4,7,11,2],'m9':[0,3,7,10,2],'add9':[0,4,7,2],'mM7':[0,3,7,11],'mMaj7':[0,3,7,11]};
+function paNotes(label){
+    const [r,q] = paSplit(label); if(!(r in PA_PC) || !PA_Q[q]) return null;
+    return PA_Q[q].map(i=>(PA_PC[r]+i)%12);
+}
+// Built-in microphones are named by the system; the name is the only hint the page gets.
+function paLaptopMic(stream){
+    try{
+        const l = (stream && stream.getAudioTracks()[0] || {}).label || '';
+        return /built.?in|internal|integrad|interno|macbook|laptop|array|realtek/i.test(l);
+    }catch(_){ return false; }
 }
 function paCompare(R, T){
     const n = R.n, end = Math.min(n, Math.ceil((T.playedTo||R.duration)/PA_DT));
@@ -2832,27 +2853,36 @@ function paOverlay(ts){
     const h = Math.max(260, Math.min(H*0.42, 380)), y0 = H-h;
     cx2.fillStyle='#050508'; cx2.fillRect(0,y0,W,h);
     const w = W-2*pad, D = PA.ref.duration, cmp = PA.cmp;
-    const TOP = 62, BOT = 30, gap = 24;
+    const TOP = PA.laptopMic ? 74 : 62, BOT = 30, gap = 24;
     const lh = (h-TOP-BOT-2*gap)/3;
     const yR = y0+TOP, yY = yR+lh+gap, yB = yY+lh+gap;
     const X = t => pad + w*clamp(t/D,0,1);
 
     // summary — description, not a score
-    const nc = cmp.diffs.filter(d=>d.kind==='chord').length, n7 = cmp.diffs.length-nc;
+    const nc = cmp.diffs.filter(d=>d.kind==='chord').length,
+          n7 = cmp.diffs.filter(d=>d.kind==='seventh').length,
+          nr = cmp.diffs.filter(d=>d.kind==='rootless').length;
     const ns = cmp.dyn.filter(d=>d.kind==='softer').length, nl = cmp.dyn.length-ns;
     const plural = (k,w)=>`${k} ${w}${k===1?'':'s'}`;
     const parts = [];
     parts.push(nc ? plural(nc,'place')+' where your chord differs from the record’s'
                   : 'no place where your chord plainly differs from the record’s');
     if(n7) parts.push(plural(n7,'place')+' where only the seventh differs');
+    if(nr) parts.push(plural(nr,'place')+' where your root was not heard');
     if(ns) parts.push(plural(ns,'softer passage'));
     if(nl) parts.push(plural(nl,'louder passage'));
     cx2.font="300 11px 'JetBrains Mono',monospace"; cx2.textAlign='left'; cx2.textBaseline='top';
     cx2.fillStyle='rgba(255,255,255,0.78)';
     cx2.fillText(parts.join('  ·  '), pad, y0+12);
     cx2.font="300 9px 'JetBrains Mono',monospace"; cx2.fillStyle='rgba(255,255,255,0.38)';
-    cx2.fillText(`chords are compared ${cmp.lag.toFixed(1)} s apart, the time it took to recognise yours`
-        + (n7 ? '  ·  dashed: the detector is least sure whether a seventh is there — listen and decide' : ''), pad, y0+30);
+    const notes = [`chords are compared ${cmp.lag.toFixed(1)} s apart, the time it took to recognise yours`];
+    if(n7||nr) notes.push('dashed: '+[n7?'the detector is least sure whether a seventh is there':'',
+        nr?'every note heard fits the record’s chord, but not its root':''].filter(Boolean).join('; ')+' — listen and decide');
+    cx2.fillText(notes.join('  ·  '), pad, y0+30);
+    if(PA.laptopMic){
+        cx2.fillStyle='rgba(255,214,150,0.75)';
+        cx2.fillText('built-in mic: it hears little below 200 Hz, so roots go missing — plug in, or mic the instrument, with headphones on', pad, y0+44);
+    }
 
     paLaneTitle('ORIGINAL', pad, yR); paLane(PA.ref,   pad, yR, w, lh, 0, D);
     paLaneTitle('YOU', pad, yY);
@@ -2864,7 +2894,7 @@ function paOverlay(ts){
     cx2.strokeStyle='rgba(255,255,255,0.85)'; cx2.lineWidth=1.5;
     for(const d of cmp.diffs){
         const x0 = X(d.start*PA_DT), x1 = Math.max(X((d.end+1)*PA_DT), x0+3);
-        cx2.setLineDash(d.kind==='seventh' ? [4,3] : []);
+        cx2.setLineDash(d.kind!=='chord' ? [4,3] : []);
         cx2.strokeRect(x0, yY-2, x1-x0, lh+4);
         cx2.setLineDash([]);
         if(x1-x0 > 46 && !colourOnly){
