@@ -109,7 +109,7 @@
 </div>
 <div id="ui" style="opacity:0;transition:opacity 1.2s;">
     <div id="top-bar">
-        <div id="wordmark">See Harmony<span>Neural Conservatory MVP · gatherandre · v70</span></div>
+        <div id="wordmark">See Harmony<span>Neural Conservatory MVP · gatherandre · v70.1</span></div>
         <div id="controls">
             <div class="btn-group">
                 <button class="btn active" id="btn-play"   onclick="setMode('play')">Play</button>
@@ -2465,11 +2465,32 @@ function paRefReady(){
 function paRefEnded(){
     if(PA.ref && !PA.ref.complete && PA.ref.filled >= PA.ref.n*0.5) paRefReady();
 }
+// The recording's trace. Its chords come from the server's analysis of the whole file, which is
+// complete before a note plays, and its loudness from the samples themselves — so nothing needs
+// listening to first, and a skipped passage can never be filled in with the wrong chord. The
+// background colour can only be measured by playing, so it fills in wherever the song has been
+// heard and stays neutral elsewhere.
 function paNewReference(name){
     if(PA.state!=='idle') paExit();
-    PA.ref = Object.assign(paTrace(fileDuration), {name, buffer:fileBuffer, complete:false});
+    PA.ref = Object.assign(paTrace(fileDuration), {name, buffer:fileBuffer, complete:false, fromTimeline:false});
     PA.take = null; PA.cmp = null;
     document.getElementById('pa-start').style.display='none';
+    if(!chordTimeline || !chordTimeline.length || !fileBuffer) return;   // fall back to listening
+    const tr = PA.ref, buf = fileBuffer, sr = buf.sampleRate, hop = Math.round(PA_DT*sr);
+    const chans = []; for(let c=0;c<buf.numberOfChannels;c++) chans.push(buf.getChannelData(c));
+    const skyL0 = 0.34, skyA0 = LAB_COOL[1]*0.5, skyB0 = LAB_COOL[2]*0.5;
+    let k = 0, label = chordTimeline[0].chord;
+    for(let i=0;i<tr.n;i++){
+        const t = i*PA_DT;
+        while(k<chordTimeline.length && chordTimeline[k].t<=t){ label = chordTimeline[k].chord; k++; }
+        const c = chordColour(label) || {hue:HUE_WARM, sat:0.5, val:0.4};
+        let e=0, m=0;
+        for(let j=i*hop; j<Math.min((i+1)*hop, buf.length); j++){ for(const ch of chans) e+=ch[j]*ch[j]; m+=chans.length; }
+        tr.frames[i] = {label:(label==='N'?'':label), h:c.hue, s:c.sat, v:c.val,
+                        L:skyL0, a:skyA0, b:skyB0, rms:m?Math.sqrt(e/m):0, heard:false};
+    }
+    tr.filled = tr.n; tr.fromTimeline = true;
+    paRefReady();
 }
 
 // ── colour helpers for the blend ─────────────────────────────────
@@ -2501,8 +2522,14 @@ function paAfterVisuals(){
     if(!audioCtx) return;
     // Reference: any time the loaded recording plays, its trace fills in.
     if(PA.state==='idle' && PA.ref && inputMode==='file' && filePlaying && fileBuffer===PA.ref.buffer){
-        paStore(PA.ref, audioCtx.currentTime-fileStartAt);
-        if(!PA.ref.complete && PA.ref.filled >= PA.ref.n*0.97) paRefReady();
+        const t = audioCtx.currentTime-fileStartAt;
+        if(PA.ref.fromTimeline){
+            const f = PA.ref.frames[Math.floor(t/PA_DT)];
+            if(f){ f.L=V.skyL; f.a=V.skyA; f.b=V.skyB; f.heard=true; }
+        } else {
+            paStore(PA.ref, t);
+            if(!PA.ref.complete && PA.ref.filled >= PA.ref.n*0.97) paRefReady();
+        }
     }
     if(PA.state==='along'){
         const t = audioCtx.currentTime-PA.startAt;
@@ -2687,6 +2714,9 @@ function paCompare(R, T){
         else { shut(); if(kind) dr={start:i,end:i,kind}; }
     }
     shut();
+    // two marks of the same kind a breath apart are one passage
+    for(let i=dyn.length-1;i>0;i--)
+        if(dyn[i].kind===dyn[i-1].kind && dyn[i].start-dyn[i-1].end<=6){ dyn[i-1].end=dyn[i].end; dyn.splice(i,1); }
 
     const blend = paTrace(R.duration);
     for(let i=0;i<n;i++){ blend.frames[i] = paBlendFrame(R.frames[i], aligned(i)); }
