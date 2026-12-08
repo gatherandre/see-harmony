@@ -102,14 +102,14 @@
 <button id="diag-btn" onclick="runDiagnostic()" style="display:none;position:fixed;bottom:150px;left:36px;font-family:'JetBrains Mono',monospace;font-size:9px;padding:5px 10px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.2);color:rgba(255,255,255,0.6);cursor:pointer;border-radius:2px;z-index:20;">⬡ diagnose</button>
 <div id="overlay">
     <div id="overlay-title">See Harmony</div>
-    <div id="overlay-sub">Neural Conservatory · Synesthetic Music Feedback · v70.2</div>
+    <div id="overlay-sub">Neural Conservatory · Synesthetic Music Feedback · v70.3</div>
     <div id="overlay-desc">A real-time visual field that listens to your playing and renders harmony as colour, timbre as saturation, and tension as warmth.</div>
     <button id="start-btn" onclick="init()">Begin</button>
     <div id="error-msg"></div>
 </div>
 <div id="ui" style="opacity:0;transition:opacity 1.2s;">
     <div id="top-bar">
-        <div id="wordmark">See Harmony<span>Neural Conservatory MVP · gatherandre · v70.2</span></div>
+        <div id="wordmark">See Harmony<span>Neural Conservatory MVP · gatherandre · v70.3</span></div>
         <div id="controls">
             <div class="btn-group">
                 <button class="btn active" id="btn-play"   onclick="setMode('play')">Play</button>
@@ -145,6 +145,7 @@
         <button class="btn" id="pa-b-take"   onclick="paReplay('take')">▶ You</button>
         <button class="btn" id="pa-b-both"   onclick="paReplay('both')">▶ Both</button>
         <button class="btn" id="pa-b-again"  onclick="paStartAlong()">↻ Play again</button>
+        <button class="btn" id="pa-b-save"   onclick="paSaveTake()">↓ Save take</button>
         <button class="btn" id="pa-b-exit"   onclick="paExit()">✕ Exit</button>
     </div>
     <div id="center-status">
@@ -2567,7 +2568,7 @@ function paBar(which){
     bar.classList.toggle('visible', which!=='none');
     const along = which==='along';
     document.getElementById('pa-b-stop').style.display  = along ? '' : 'none';
-    for(const id of ['pa-b-ref','pa-b-take','pa-b-both','pa-b-again','pa-b-exit'])
+    for(const id of ['pa-b-ref','pa-b-take','pa-b-both','pa-b-again','pa-b-save','pa-b-exit'])
         document.getElementById(id).style.display = along ? 'none' : '';
 }
 
@@ -2582,6 +2583,7 @@ async function paStartAlong(){
     try{ await startMic(); }
     catch(err){ setStatus('No microphone', 'play-along needs the mic'); return; }
     PA.laptopMic = paLaptopMic(micStream);
+    try{ PA.micLabel = micStream.getAudioTracks()[0].label || ''; }catch(_){ PA.micLabel=''; }
     detectedKey=PA.savedKey.detectedKey; detectedMode=PA.savedKey.detectedMode;
     diatonicSet=PA.savedKey.diatonicSet; keyLocked=PA.savedKey.keyLocked;
     paMonitor(true);
@@ -2773,6 +2775,52 @@ function paStopReplay(){
     PA.cursor = PA.replay.t >= PA.ref.duration-0.1 ? 0 : PA.replay.t;
     PA.replay = null;
     for(const id of ['pa-b-ref','pa-b-take','pa-b-both']) document.getElementById(id).classList.remove('active');
+}
+
+// ── save the take ─────────────────────────────────────────────────
+// One .wav file: the player's audio at 22 050 Hz, on the song's clock, with everything the
+// comparison used (the record's chords, the take's chords, the delay found) in a chunk of its
+// own. Audio players ignore that chunk; it lets the session be replayed exactly elsewhere.
+async function paSaveTake(){
+    if(!PA.take || !PA.take.audio || !PA.cmp) return;
+    const btn=document.getElementById('pa-b-save'), old=btn.textContent; btn.textContent='… saving';
+    try{
+        const src=PA.take.audio, SR=22050, n=Math.ceil(src.duration*SR);
+        const off=new OfflineAudioContext(1, n, SR), b=off.createBufferSource();
+        b.buffer=src; b.connect(off.destination); b.start();
+        const pcm=(await off.startRendering()).getChannelData(0);
+        const runs = tr => { const out=[]; let last=null;
+            tr.frames.forEach((f,i)=>{ const l=f?f.label:''; if(l!==last){ out.push([+(i*PA_DT).toFixed(3), l]); last=l; } }); return out; };
+        const meta = {
+            app:'See Harmony', version:'v70.3', saved:new Date().toISOString(),
+            record:PA.ref.name||'', recordDuration:PA.ref.duration, mic:PA.micLabel||'', laptopMic:!!PA.laptopMic,
+            sampleRate:SR, takeOffset:PA.take.offset||0, playedTo:PA.take.playedTo,
+            key:PA.savedKey ? {key:PA.savedKey.detectedKey, mode:PA.savedKey.detectedMode} : null,
+            frameSeconds:PA_DT, lagSeconds:PA.cmp.lag,
+            recordAnalysis:(typeof chordTimeline!=='undefined' && chordTimeline) ? chordTimeline.map(e=>[+(+e.t).toFixed(3), e.chord]) : [],
+            recordLane:runs(PA.ref), takeLane:runs(PA.take),
+            diffs:PA.cmp.diffs.map(d=>({start:d.start*PA_DT, end:(d.end+1)*PA_DT, ref:d.ref, you:d.you, kind:d.kind})),
+            dynamics:PA.cmp.dyn.map(d=>({start:d.start*PA_DT, end:(d.end+1)*PA_DT, kind:d.kind})),
+        };
+        let js = new TextEncoder().encode(JSON.stringify(meta));
+        if(js.length%2){ const t=new Uint8Array(js.length+1); t.set(js); t[js.length]=32; js=t; }
+        const data=n*2, size=12+8+16+8+js.length+8+data;
+        const ab=new ArrayBuffer(size), v=new DataView(ab); let o=0;
+        const str=x=>{ for(const c of x) v.setUint8(o++, c.charCodeAt(0)); };
+        str('RIFF'); v.setUint32(o,size-8,true); o+=4; str('WAVE');
+        str('fmt '); v.setUint32(o,16,true); o+=4; v.setUint16(o,1,true); o+=2; v.setUint16(o,1,true); o+=2;
+        v.setUint32(o,SR,true); o+=4; v.setUint32(o,SR*2,true); o+=4; v.setUint16(o,2,true); o+=2; v.setUint16(o,16,true); o+=2;
+        str('shJS'); v.setUint32(o,js.length,true); o+=4; new Uint8Array(ab,o,js.length).set(js); o+=js.length;
+        str('data'); v.setUint32(o,data,true); o+=4;
+        for(let i=0;i<n;i++){ const x=Math.max(-1,Math.min(1,pcm[i])); v.setInt16(o, x<0?x*0x8000:x*0x7fff, true); o+=2; }
+        const base=(PA.ref.name||'take').replace(/\.[^.]+$/,'').replace(/[^\w\- ]+/g,'').trim()||'take';
+        const d0=new Date(), z=x=>String(x).padStart(2,'0'), stamp=`${d0.getFullYear()}-${z(d0.getMonth()+1)}-${z(d0.getDate())} ${z(d0.getHours())}${z(d0.getMinutes())}`;
+        const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([ab],{type:'audio/wav'}));
+        a.download=`${base} - take ${stamp}.wav`; document.body.appendChild(a); a.click();
+        setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+        btn.textContent='✓ saved';
+    }catch(err){ console.error(err); btn.textContent='save failed'; }
+    setTimeout(()=>{ btn.textContent=old; }, 2500);
 }
 
 function paExit(){
